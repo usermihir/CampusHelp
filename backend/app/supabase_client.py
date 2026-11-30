@@ -60,17 +60,25 @@ SUPABASE_URL = None
 SUPABASE_KEY = None
 supabase_client_instance: Client = None
 
-def _get_settings():
-    global SUPABASE_URL, SUPABASE_KEY, supabase_client_instance
+def _load_credentials():
+    """Load URL + KEY from settings. Does NOT create the supabase client.
+    Safe to call from functions that use httpx directly."""
+    global SUPABASE_URL, SUPABASE_KEY
     if SUPABASE_URL is None:
         SUPABASE_URL = settings.SUPABASE_URL
         SUPABASE_KEY = settings.SUPABASE_KEY
-        if SUPABASE_URL and SUPABASE_KEY:
-            supabase_client_instance = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+def _get_settings():
+    """Load credentials AND create the supabase client instance.
+    Only call this when the supabase SDK client is actually needed (e.g. storage)."""
+    global supabase_client_instance
+    _load_credentials()
+    if supabase_client_instance is None and SUPABASE_URL and SUPABASE_KEY:
+        supabase_client_instance = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 def admin_create_user(email: str, password: str) -> dict:
     """Create a new user in Supabase Auth via Admin API (bypasses email confirmation)."""
-    _get_settings()
+    _load_credentials()
     url = f"{SUPABASE_URL}/auth/v1/admin/users"
     headers = {
         "apikey": SUPABASE_KEY,
@@ -90,7 +98,7 @@ def admin_create_user(email: str, password: str) -> dict:
 
 def sign_in_with_password(email: str, password: str) -> dict:
     """Sign in user with email and password, returning tokens."""
-    _get_settings()
+    _load_credentials()
     url = f"{SUPABASE_URL}/auth/v1/token?grant_type=password"
     headers = {
         "apikey": SUPABASE_KEY,
@@ -105,7 +113,7 @@ def sign_in_with_password(email: str, password: str) -> dict:
 
 def admin_update_user_password(email: str, new_password: str) -> dict:
     """Update a user's password using the Admin API."""
-    _get_settings()
+    _load_credentials()
     # First, lookup the user by email
     url = f"{SUPABASE_URL}/auth/v1/admin/users"
     headers = {
@@ -133,7 +141,7 @@ def admin_update_user_password(email: str, new_password: str) -> dict:
 
 def get_user_from_token(access_token: str) -> dict:
     """Validate a JWT token and return user data from Supabase."""
-    _get_settings()
+    _load_credentials()
     url = f"{SUPABASE_URL}/auth/v1/user"
     headers = {
         "apikey": SUPABASE_KEY,

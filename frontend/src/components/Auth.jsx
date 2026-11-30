@@ -1,137 +1,142 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Mail, Compass } from 'lucide-react';
+import { Mail, Compass, Eye, EyeOff, Lock } from 'lucide-react';
 import api from '../services/api';
 import './Auth.css';
 
-const RESEND_COOLDOWN = 60; // seconds
+// ── OTP flow is preserved below but not shown in the UI (bypassed for demos).
+// To re-enable: wire Sign Up button to handleRequestOTP and restore otp/set-password steps.
+// const RESEND_COOLDOWN = 60;
 
 const Auth = ({ onAuthSuccess }) => {
-    const [step, setStep] = useState(1); // 1 = Enter email, 2 = Enter OTP
+    // step: 'email' | 'login' | 'signup'
+    const [step, setStep] = useState('email');
+
     const [email, setEmail] = useState('');
-    const [otp, setOtp] = useState('');
+    const [password, setPassword] = useState('');
+    const [confirmPassword, setConfirmPassword] = useState('');
+
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [message, setMessage] = useState('');
 
-    // Resend countdown
-    const [resendCooldown, setResendCooldown] = useState(0);
-    const cooldownRef = useRef(null);
-
-    const startCooldown = () => {
-        setResendCooldown(RESEND_COOLDOWN);
-        cooldownRef.current = setInterval(() => {
-            setResendCooldown(prev => {
-                if (prev <= 1) {
-                    clearInterval(cooldownRef.current);
-                    return 0;
-                }
-                return prev - 1;
-            });
-        }, 1000);
-    };
-
-    useEffect(() => () => clearInterval(cooldownRef.current), []);
+    const [showPassword, setShowPassword] = useState(false);
+    const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
     const clearMessages = () => { setError(''); setMessage(''); };
+    const normalizeEmail = (raw) => raw.trim().toLowerCase();
+    const isKgpEmail = (e) => e.split('@').pop() === 'kgpian.iitkgp.ac.in';
 
-    // ── Step 1: Request OTP ──────────────────────────────────────
-    const handleRequestOTP = async (e) => {
-        if (e) e.preventDefault();
-        const normalizedEmail = email.trim().toLowerCase();
+    const saveTokens = ({ access_token, refresh_token }) => {
+        localStorage.setItem('kgp_auth_token', access_token);
+        if (refresh_token) localStorage.setItem('kgp_refresh_token', refresh_token);
+    };
 
-        // Frontend guard — real enforcement is on the backend
-        const domain = normalizedEmail.rsplit
-            ? normalizedEmail.split('@').pop()
-            : normalizedEmail.split('@').slice(-1)[0];
-        if (domain !== 'kgpian.iitkgp.ac.in') {
+    const validateEmail = () => {
+        const norm = normalizeEmail(email);
+        if (!isKgpEmail(norm)) {
             setError('Only @kgpian.iitkgp.ac.in email addresses are allowed.');
-            return;
+            return null;
         }
-
-        setLoading(true);
-        clearMessages();
-        try {
-            const res = await api.post('/auth/request-otp', { email: normalizedEmail });
-            setEmail(normalizedEmail);
-            setMessage(res.data.message);
-            setStep(2);
-            startCooldown();
-        } catch (err) {
-            setError(
-                err.response?.data?.detail ||
-                err.message ||
-                'Failed to send OTP. Please try again.'
-            );
-        } finally {
-            setLoading(false);
-        }
+        return norm;
     };
 
-    // ── Resend OTP ───────────────────────────────────────────────
-    const handleResend = async () => {
-        if (resendCooldown > 0 || loading) return;
-        setOtp('');
+    // ── email → login step ───────────────────────────────────────
+    const handleGoToLogin = (e) => {
+        e.preventDefault();
         clearMessages();
-        await handleRequestOTP(null);
+        const norm = validateEmail();
+        if (!norm) return;
+        setEmail(norm);
+        setPassword('');
+        setShowPassword(false);
+        setStep('login');
     };
 
-    // ── Step 2: Verify OTP ───────────────────────────────────────
-    const handleVerifyOTP = async (e) => {
+    // ── email → signup step ──────────────────────────────────────
+    const handleGoToSignup = () => {
+        clearMessages();
+        const norm = validateEmail();
+        if (!norm) return;
+        setEmail(norm);
+        setPassword('');
+        setConfirmPassword('');
+        setShowPassword(false);
+        setShowConfirmPassword(false);
+        setStep('signup');
+    };
+
+    // ── Login ────────────────────────────────────────────────────
+    const handleLogin = async (e) => {
         e.preventDefault();
         setLoading(true);
         clearMessages();
         try {
-            const res = await api.post('/auth/verify-otp', { email, token: otp });
-            const { access_token, refresh_token } = res.data;
-            localStorage.setItem('kgp_auth_token', access_token);
-            if (refresh_token) {
-                localStorage.setItem('kgp_refresh_token', refresh_token);
-            }
-            onAuthSuccess(access_token);
+            const res = await api.post('/auth/login', { email, password });
+            saveTokens(res.data);
+            onAuthSuccess(res.data.access_token);
         } catch (err) {
-            setError(
-                err.response?.data?.detail ||
-                'OTP verification failed. Please check the code and try again.'
-            );
+            setError(err.response?.data?.detail || 'Sign in failed. Please check your credentials.');
         } finally {
             setLoading(false);
         }
     };
 
-    // ── UI ───────────────────────────────────────────────────────
+    // ── Signup (direct — no OTP) ─────────────────────────────────
+    const handleSignup = async (e) => {
+        e.preventDefault();
+        clearMessages();
+        if (password !== confirmPassword) { setError('Passwords do not match.'); return; }
+        if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
+        setLoading(true);
+        try {
+            const res = await api.post('/auth/signup', { email, password });
+            saveTokens(res.data);
+            onAuthSuccess(res.data.access_token);
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Sign up failed. Please try again.');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    // ── OTP helpers (preserved, not shown in UI) ─────────────────
+    // handleRequestOTP / handleVerifyOTP / handleSetPassword / handleResend
+    // are intentionally removed from the active UI.
+    // They can be restored by re-wiring the Sign Up button to handleRequestOTP.
+
+    // ── Step indicator ───────────────────────────────────────────
+    const dot1Class = step === 'email' ? 'active' : 'done';
+    const dot2Class = (step === 'login' || step === 'signup') ? 'active' : '';
+
+    const headerMap = {
+        email:  { title: 'Welcome to CampusHelp', sub: 'Sign in or create an account' },
+        login:  { title: 'Welcome back',           sub: 'Enter your password' },
+        signup: { title: 'Create an account',      sub: 'Choose a secure password' },
+    };
+    const { title, sub } = headerMap[step];
+
     return (
         <div className="vintage-auth-wrapper">
             <div className="vintage-auth-container">
 
-                {/* Left Side — illustration */}
                 <div className="auth-illustration-side desktop-only">
                     <img src="/vintage-illustration.jpg" alt="Vintage Campus" className="vintage-illustration" />
                     <div className="illustration-overlay"></div>
                 </div>
 
-                {/* Right Side — form */}
                 <div className="auth-form-side">
                     <div className="auth-form-content">
 
-                        <div className="auth-brand">
-                            <Compass size={32} />
-                        </div>
+                        <div className="auth-brand"><Compass size={32} /></div>
 
-                        {/* Step indicator */}
                         <div className="auth-step-indicator">
-                            <div className={`auth-step-dot ${step >= 1 ? (step > 1 ? 'done' : 'active') : ''}`} />
-                            <div className={`auth-step-dot ${step === 2 ? 'active' : ''}`} />
+                            <div className={`auth-step-dot ${dot1Class}`} />
+                            <div className={`auth-step-dot ${dot2Class}`} />
                         </div>
 
                         <div className="auth-header">
-                            <h2>
-                                {step === 1 ? 'Welcome to CampusHelp' : 'Verify your email'}
-                            </h2>
-                            <p className="auth-subtitle">
-                                {step === 1
-                                    ? '"Sign in or create an account."'
-                                    : `"Enter the code sent to ${email}"`}
-                            </p>
+                            <h2>{title}</h2>
+                            <p className="auth-subtitle">&ldquo;{sub}&rdquo;</p>
                         </div>
 
                         <div className="ornamental-divider" style={{ marginBottom: '2.5rem' }}></div>
@@ -147,9 +152,9 @@ const Auth = ({ onAuthSuccess }) => {
                             </div>
                         )}
 
-                        {/* STEP 1 — Email input */}
-                        {step === 1 && (
-                            <form className="vintage-form" onSubmit={handleRequestOTP}>
+                        {/* ── STEP: email ── */}
+                        {step === 'email' && (
+                            <form className="vintage-form" onSubmit={handleGoToLogin}>
                                 <div className="form-group">
                                     <label>KGPian Email Address</label>
                                     <div className="input-wrapper">
@@ -165,63 +170,99 @@ const Auth = ({ onAuthSuccess }) => {
                                     </div>
                                 </div>
                                 <button type="submit" className="vintage-btn-primary" disabled={loading}>
-                                    {loading ? 'Sending...' : 'Send OTP'}
+                                    Sign In
+                                </button>
+                                <button
+                                    type="button"
+                                    className="vintage-btn-primary"
+                                    style={{ marginTop: '0.75rem', background: 'transparent', border: '1px solid #bfa58a', color: '#6d4c41', opacity: 0.9 }}
+                                    disabled={loading}
+                                    onClick={handleGoToSignup}
+                                >
+                                    Sign Up
                                 </button>
                             </form>
                         )}
 
-                        {/* STEP 2 — OTP input */}
-                        {step === 2 && (
-                            <form className="vintage-form" onSubmit={handleVerifyOTP}>
+                        {/* ── STEP: login ── */}
+                        {step === 'login' && (
+                            <form className="vintage-form" onSubmit={handleLogin}>
                                 <div className="form-group">
-                                    <label>Verification Code</label>
-                                    <div className="input-wrapper otp-wrapper">
+                                    <label>Password</label>
+                                    <div className="input-wrapper">
+                                        <Lock size={18} className="input-icon" />
                                         <input
-                                            type="text"
-                                            inputMode="numeric"
-                                            autoComplete="one-time-code"
-                                            placeholder="——————"
-                                            maxLength={6}
-                                            pattern="[0-9]{6}"
-                                            value={otp}
-                                            onChange={e =>
-                                                setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))
-                                            }
+                                            type={showPassword ? 'text' : 'password'}
+                                            placeholder="Enter your password"
+                                            value={password}
+                                            onChange={e => setPassword(e.target.value)}
                                             required
                                             autoFocus
-                                            style={{ textAlign: 'center', letterSpacing: '0.3em', paddingLeft: '1rem' }}
                                         />
+                                        <button type="button" className="password-toggle" onClick={() => setShowPassword(v => !v)} tabIndex={-1}>
+                                            {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                        </button>
                                     </div>
                                 </div>
-
-                                <button
-                                    type="submit"
-                                    className="vintage-btn-primary"
-                                    disabled={loading || otp.length < 6}
-                                    style={{ marginBottom: '1rem' }}
-                                >
-                                    {loading ? 'Verifying...' : 'Verify & Continue'}
+                                <button type="submit" className="vintage-btn-primary" disabled={loading}>
+                                    {loading ? 'Signing in…' : 'Sign In'}
                                 </button>
-
-                                {/* Resend + change email */}
-                                <div className="form-options" style={{ marginTop: '1rem', justifyContent: 'center', gap: '1rem' }}>
-                                    <button
-                                        type="button"
-                                        className="forgot-password"
-                                        onClick={handleResend}
-                                        disabled={resendCooldown > 0 || loading}
-                                        style={{ background: 'none', border: 'none', cursor: resendCooldown > 0 ? 'not-allowed' : 'pointer', opacity: resendCooldown > 0 ? 0.5 : 1 }}
-                                    >
-                                        {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
-                                    </button>
-                                    <span style={{ color: '#d7ccc8' }}>|</span>
-                                    <button
-                                        type="button"
-                                        className="forgot-password"
-                                        onClick={() => { setStep(1); setOtp(''); clearMessages(); }}
+                                <div className="form-options" style={{ marginTop: '1rem', justifyContent: 'center' }}>
+                                    <button type="button" className="forgot-password"
                                         style={{ background: 'none', border: 'none', cursor: 'pointer' }}
-                                    >
-                                        Change email
+                                        onClick={() => { setStep('email'); setPassword(''); clearMessages(); }}>
+                                        ← Back
+                                    </button>
+                                </div>
+                            </form>
+                        )}
+
+                        {/* ── STEP: signup ── */}
+                        {step === 'signup' && (
+                            <form className="vintage-form" onSubmit={handleSignup}>
+                                <div className="form-group">
+                                    <label>Password</label>
+                                    <div className="input-wrapper">
+                                        <Lock size={18} className="input-icon" />
+                                        <input
+                                            type={showPassword ? 'text' : 'password'}
+                                            placeholder="Min. 8 characters"
+                                            value={password}
+                                            onChange={e => setPassword(e.target.value)}
+                                            required
+                                            autoFocus
+                                            minLength={8}
+                                        />
+                                        <button type="button" className="password-toggle" onClick={() => setShowPassword(v => !v)} tabIndex={-1}>
+                                            {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="form-group">
+                                    <label>Confirm Password</label>
+                                    <div className="input-wrapper">
+                                        <Lock size={18} className="input-icon" />
+                                        <input
+                                            type={showConfirmPassword ? 'text' : 'password'}
+                                            placeholder="Re-enter password"
+                                            value={confirmPassword}
+                                            onChange={e => setConfirmPassword(e.target.value)}
+                                            required
+                                            minLength={8}
+                                        />
+                                        <button type="button" className="password-toggle" onClick={() => setShowConfirmPassword(v => !v)} tabIndex={-1}>
+                                            {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                        </button>
+                                    </div>
+                                </div>
+                                <button type="submit" className="vintage-btn-primary" disabled={loading}>
+                                    {loading ? 'Creating account…' : 'Create Account'}
+                                </button>
+                                <div className="form-options" style={{ marginTop: '1rem', justifyContent: 'center' }}>
+                                    <button type="button" className="forgot-password"
+                                        style={{ background: 'none', border: 'none', cursor: 'pointer' }}
+                                        onClick={() => { setStep('email'); setPassword(''); setConfirmPassword(''); clearMessages(); }}>
+                                        ← Back
                                     </button>
                                 </div>
                             </form>
